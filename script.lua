@@ -219,9 +219,10 @@ DominioTab:CreateButton({
          local arenaSpeed = AttachAntiWeightSpeed("⚡ Activar Velocidad", "🏃 Velocidad de Movimiento", 250, 2, " WalkSpeed")
          arenaSpeed.Build(Tab)
 
-         local aimEnabled, teamCheck, useFOV, showFOV = false, true, true, true
-         local aimPart, maxDist, smoothness, fovRadius = "Head", 300, 0.25, 120
+         local aimEnabled, teamCheck, useFOV, showFOV, stickyAim, predictAim = false, true, true, true, true, true
+         local aimPart, maxDist, smoothness, fovRadius = "Head", 300, 0.45, 120
          local espEnabled, espHL, espBox, espInfo = false, true, true, true
+         local lockedTarget = nil
          local ESPCache = {}
          local FOVCircle = nil
 
@@ -296,29 +297,56 @@ DominioTab:CreateButton({
          Players.PlayerAdded:Connect(EnsureESP)
          Players.PlayerRemoving:Connect(ClearESP)
 
+         local function IsTargetValid(plr, cam, center, myRoot)
+            if not plr or plr == LP or not plr.Parent or IsTeam(plr) then return nil, nil end
+            local hum, root = GetHR(plr.Character)
+            local part = plr.Character and (plr.Character:FindFirstChild(aimPart) or root)
+            if not (hum and hum.Health > 0 and part and root and myRoot) then return nil, nil end
+
+            local dist3D = (root.Position - myRoot.Position).Magnitude
+            if dist3D > maxDist then return nil, nil end
+
+            local pos, onScreen = cam:WorldToViewportPoint(part.Position)
+            if not onScreen or pos.Z <= 0 then return nil, nil end
+
+            local d2 = (Vector2.new(pos.X, pos.Y) - center).Magnitude
+            if useFOV and d2 > fovRadius * 1.15 then return nil, nil end
+
+            return part, d2
+         end
+
+         local function GetAimPoint(part, cam)
+            if not predictAim then return part.Position end
+            local vel = part.AssemblyLinearVelocity
+            local dist = (part.Position - cam.CFrame.Position).Magnitude
+            local travelTime = math.clamp(dist / 650, 0, 0.16)
+            return part.Position + (vel * travelTime)
+         end
+
          local function GetClosestTarget(cam, center)
             local _, myRoot = GetHR(LP.Character)
-            if not myRoot or not cam then return nil end
-            local bestPart, bestDist = nil, math.huge
+            if not myRoot or not cam then
+               lockedTarget = nil
+               return nil
+            end
 
+            if stickyAim and lockedTarget then
+               local part = IsTargetValid(lockedTarget, cam, center, myRoot)
+               if part then return part end
+               lockedTarget = nil
+            end
+
+            local bestPlr, bestPart, bestDist = nil, nil, math.huge
             for _, plr in ipairs(Players:GetPlayers()) do
-               if plr ~= LP and not IsTeam(plr) then
-                  local hum, root = GetHR(plr.Character)
-                  local part = plr.Character and (plr.Character:FindFirstChild(aimPart) or root)
-                  if hum and hum.Health > 0 and part and root then
-                     if (root.Position - myRoot.Position).Magnitude <= maxDist then
-                        local pos, onScreen = cam:WorldToViewportPoint(part.Position)
-                        if onScreen and pos.Z > 0 then
-                           local d2 = (Vector2.new(pos.X, pos.Y) - center).Magnitude
-                           if (not useFOV or d2 <= fovRadius) and d2 < bestDist then
-                              bestDist = d2
-                              bestPart = part
-                           end
-                        end
-                     end
-                  end
+               local part, d2 = IsTargetValid(plr, cam, center, myRoot)
+               if part and d2 and d2 < bestDist then
+                  bestDist = d2
+                  bestPlr = plr
+                  bestPart = part
                end
             end
+
+            lockedTarget = bestPlr
             return bestPart
          end
 
@@ -379,7 +407,7 @@ DominioTab:CreateButton({
             end
          end
 
-         RunService.RenderStepped:Connect(function()
+         RunService.RenderStepped:Connect(function(dt)
             local cam = workspace.CurrentCamera
             local center = cam and Vector2.new(cam.ViewportSize.X * 0.5, cam.ViewportSize.Y * 0.5) or Vector2.zero
 
@@ -394,8 +422,13 @@ DominioTab:CreateButton({
             if aimEnabled and cam then
                local target = GetClosestTarget(cam, center)
                if target then
-                  cam.CFrame = cam.CFrame:Lerp(CFrame.lookAt(cam.CFrame.Position, target.Position), math.clamp(smoothness, 0.05, 1))
+                  local aimPos = GetAimPoint(target, cam)
+                  local goalCF = CFrame.lookAt(cam.CFrame.Position, aimPos)
+                  local alpha = math.clamp(smoothness * (dt * 60), 0.08, 1)
+                  cam.CFrame = cam.CFrame:Lerp(goalCF, alpha)
                end
+            else
+               lockedTarget = nil
             end
          end)
 
@@ -412,7 +445,15 @@ DominioTab:CreateButton({
          Tab:CreateToggle({ Name = "🏷️ Nombre y Distancia", CurrentValue = true, Callback = function(v) espInfo = v end })
 
          Tab:CreateSection("Aimbot & FOV")
-         Tab:CreateToggle({ Name = "🎯 Activar Aimbot", CurrentValue = false, Callback = function(v) aimEnabled = v end })
+         Tab:CreateToggle({
+            Name = "🎯 Activar Aimbot", CurrentValue = false,
+            Callback = function(v)
+               aimEnabled = v
+               if not v then lockedTarget = nil end
+            end
+         })
+         Tab:CreateToggle({ Name = "🔒 Fijar Objetivo (Precisión)", CurrentValue = true, Callback = function(v) stickyAim = v end })
+         Tab:CreateToggle({ Name = "⚡ Predicción de Movimiento", CurrentValue = true, Callback = function(v) predictAim = v end })
          Tab:CreateToggle({
             Name = "⭕ Mostrar Círculo FOV", CurrentValue = true,
             Callback = function(v) showFOV = v; if FOVCircle and not v then FOVCircle.Visible = false end end
@@ -428,8 +469,8 @@ DominioTab:CreateButton({
             Callback = function(opt) aimPart = type(opt) == "table" and (opt[1] or "Head") or opt end
          })
          Tab:CreateSlider({ Name = "📏 Distancia Máxima", Range = {50, 1000}, Increment = 25, Suffix = " Studs", CurrentValue = 300, Callback = function(v) maxDist = v end })
-         Tab:CreateSlider({ Name = "🎚️ Suavidad (Smoothness)", Range = {5, 100}, Increment = 5, Suffix = "%", CurrentValue = 25, Callback = function(v) smoothness = v / 100 end })
+         Tab:CreateSlider({ Name = "🎚️ Precisión / Suavidad", Range = {5, 100}, Increment = 5, Suffix = "%", CurrentValue = 45, Callback = function(v) smoothness = v / 100 end })
       end)
-      Rayfield:Notify({ Title = "Aimbot Arena", Content = "Velocidad, Aimbot, FOV y ESP cargados ✅", Duration = 3 })
+      Rayfield:Notify({ Title = "Aimbot Arena", Content = "Aimbot de alta precisión y ESP cargados ✅", Duration = 3 })
    end
 })
